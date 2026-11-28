@@ -4,10 +4,10 @@
 
 **주제 한 줄 → 대본 · 한국어 음성 · 장면 이미지 · 자막 · 배경음악까지 9:16 쇼츠 한 편**
 
-Windows 데스크톱 프로그램 · Electron + React + TypeScript · FFmpeg / libass
+데스크톱 프로그램 · Electron + React + TypeScript · FFmpeg / libass
 
 ![version](https://img.shields.io/badge/version-1.4.16-2563eb)
-![platform](https://img.shields.io/badge/platform-Windows%2010%2F11%20x64-0ea5e9)
+![platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-0ea5e9)
 ![electron](https://img.shields.io/badge/Electron-React%20%2B%20Vite-8b5cf6)
 ![license](https://img.shields.io/badge/license-MIT-22c55e)
 
@@ -135,7 +135,13 @@ flowchart LR
 
 ## 🛠 개발 실행
 
-**필요한 것:** Node.js 20 이상, Windows 10/11 64비트. 영상 합성은 `ffmpeg-static`이 들어 있어 따로 설치하지 않아도 됩니다.
+**필요한 것:** Node.js 20 이상과 그래픽 데스크톱 환경.
+
+- **Windows 10/11 x64:** 번들 FFmpeg를 사용하며, Python이 없으면 처음 사용할 때 임베디드 Python을 설치할 수 있습니다.
+- **macOS:** Homebrew에서 `brew install python ffmpeg-full`을 실행한 뒤 앱을 실행할 터미널에서 `export PATH="$(brew --prefix ffmpeg-full)/bin:$PATH"`를 실행하세요. 한글 글꼴이 없으면 Noto Sans KR 등을 설치하세요.
+- **Ubuntu/Debian:** `sudo apt install ffmpeg python3 python3-pip fonts-noto-cjk`를 실행하세요. 다른 Linux 배포판에서는 libass 지원 FFmpeg, ffprobe, pip가 포함된 Python, 한글 글꼴을 설치하세요.
+
+macOS와 Linux는 시스템 FFmpeg와 Python을 사용합니다. Edge-TTS는 처음 사용할 때 앱의 사용자 데이터 폴더에 설치됩니다.
 
 ```bash
 npm install
@@ -149,11 +155,13 @@ npm start       # 실행
 | `node scripts/test-features-runtime.js` | 기능 시험 (377개 항목) |
 | `npx tsc --noEmit` | 타입 검사 |
 
-> 💡 Edge-TTS는 처음 쓸 때 사용자 폴더에 자동 설치됩니다. PC에 Python이 없으면 임베디드 Python도 함께 설치합니다.
+로컬에서 사용하려면 빌드 전에 [라이선스 키와 관리자 판](#-라이선스-키와-관리자-판)을 참고해 관리자 키를 설정하세요.
 
 ---
 
 ## 📦 설치 프로그램 빌드
+
+Windows 설치본을 만들 때 사용합니다.
 
 ```bash
 npm run dist:win   # release/ 에 NSIS 설치 파일과 .sha256 생성

@@ -4,10 +4,10 @@
 
 **One topic line → script · Korean voice-over · scene images · subtitles · background music — a finished 9:16 short**
 
-Windows desktop app · Electron + React + TypeScript · FFmpeg / libass
+Desktop app · Electron + React + TypeScript · FFmpeg / libass
 
 ![version](https://img.shields.io/badge/version-1.4.16-2563eb)
-![platform](https://img.shields.io/badge/platform-Windows%2010%2F11%20x64-0ea5e9)
+![platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-0ea5e9)
 ![electron](https://img.shields.io/badge/Electron-React%20%2B%20Vite-8b5cf6)
 ![license](https://img.shields.io/badge/license-MIT-22c55e)
 
@@ -137,7 +137,13 @@ flowchart LR
 
 ## 🛠 Development
 
-**Requirements:** Node.js 20+, Windows 10/11 64-bit. Video rendering uses the bundled `ffmpeg-static`, so no separate FFmpeg install is needed.
+**Requirements:** Node.js 20+ and a graphical desktop session.
+
+- **Windows 10/11 x64:** The app uses the bundled FFmpeg and can install embedded Python on first use.
+- **macOS:** With Homebrew, run `brew install python ffmpeg-full` and `export PATH="$(brew --prefix ffmpeg-full)/bin:$PATH"` in the terminal used to launch the app. Install a Korean font such as Noto Sans KR if it is missing.
+- **Ubuntu/Debian:** Run `sudo apt install ffmpeg python3 python3-pip fonts-noto-cjk`. On other Linux distributions, install FFmpeg with libass, ffprobe, Python with pip, and a Korean font.
+
+macOS and Linux use the system FFmpeg and Python. Edge-TTS installs into the app's user data directory when first needed.
 
 ```bash
 npm install
@@ -151,11 +157,13 @@ npm start       # run
 | `node scripts/test-features-runtime.js` | Feature tests (377 checks) |
 | `npx tsc --noEmit` | Type check |
 
-> 💡 Edge-TTS is installed into the user folder on first use. If the PC has no Python, an embedded Python is installed as well.
+For local use, configure the admin key before building as described in [License keys and admin edition](#-license-keys-and-admin-edition).
 
 ---
 
 ## 📦 Building the installer
+
+Windows:
 
 ```bash
 npm run dist:win   # writes the NSIS installer and a .sha256 file to release/

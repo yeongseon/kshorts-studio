@@ -27,8 +27,8 @@ const execFileAsync = promisify(execFile);
  * ffmpeg/ffprobe를 셸 없이 인자 배열로 실행한다.
  * 사용자가 고른 파일 경로처럼 바깥에서 들어온 값은 반드시 이 함수로 넘긴다(따옴표·%·& 등으로 명령이 바뀌지 않게).
  */
-function runFfTool(bin: 'ffmpeg' | 'ffprobe', args: string[]): Promise<{ stdout: string; stderr: string }> {
-  return execFileAsync(bin, args, { maxBuffer: 64 * 1024 * 1024, windowsHide: true, encoding: 'utf8' }) as Promise<{ stdout: string; stderr: string }>;
+function runFfTool(bin: 'ffmpeg' | 'ffprobe', args: string[], cwd?: string): Promise<{ stdout: string; stderr: string }> {
+  return execFileAsync(bin, args, { cwd, maxBuffer: 64 * 1024 * 1024, windowsHide: true, encoding: 'utf8' }) as Promise<{ stdout: string; stderr: string }>;
 }
 
 // ----------------------------------------------------
@@ -57,7 +57,8 @@ function setupBundledFfmpegPath(): string[] {
   }
   return dirs;
 }
-setupBundledFfmpegPath();
+// macOS/Linux use the system tools so the subtitle filter and platform fonts are available.
+if (process.platform === 'win32') setupBundledFfmpegPath();
 
 let mainWindow: BrowserWindow | null = null;
 const isDev = process.env.NODE_ENV !== 'production' && !app.isPackaged;
@@ -3379,13 +3380,16 @@ async function getAvailableH264Encoder(preferredEncoder?: string): Promise<{ enc
   }
 
   try {
-    const { stdout } = await execAsync('ffmpeg -encoders');
+    const { stdout } = await runFfTool('ffmpeg', ['-encoders']);
 
     for (const cand of candidateEncoders) {
       if (stdout.includes(cand.encoder)) {
         // Run a lightweight 1-frame smoke test to verify encoder actually works on current hardware
         try {
-          await execAsync(`ffmpeg -y -f lavfi -i color=c=black:s=32x32:d=0.04 -c:v ${cand.encoder} ${cand.extraArgs} -f null -`);
+          await runFfTool('ffmpeg', [
+            '-y', '-f', 'lavfi', '-i', 'color=c=black:s=32x32:d=0.04',
+            '-c:v', cand.encoder, ...cand.extraArgs.split(' ').filter(Boolean), '-f', 'null', '-',
+          ]);
           if (pref === 'auto') cachedH264Encoder = cand;
           console.log(`[FFmpeg Speed Optimizer]: Selected encoder -> ${cand.encoder} (${cand.extraArgs})`);
           return cand;
@@ -3525,15 +3529,17 @@ async function buildSfxTrack(
     // Limit to at most 12 cues to maintain clean acoustic balance
     const limitedCues = cues.slice(0, 12);
 
-    const inputArgs = limitedCues.map((c) => `-i "${c.filePath.replace(/\\/g, '/')}"`).join(' ');
+    const inputArgs = limitedCues.flatMap((cue) => ['-i', cue.filePath]);
     const delayFilters = limitedCues
       .map((c, i) => `[${i}:a]adelay=${c.timeMs}|${c.timeMs},volume=${c.volume.toFixed(2)}[s${i}]`)
       .join(';');
     const mixInputs = limitedCues.map((_, i) => `[s${i}]`).join('');
     const mixFilter = `${mixInputs}amix=inputs=${limitedCues.length}:dropout_transition=2:normalize=0[sfx_out]`;
 
-    const cmd = `ffmpeg -y ${inputArgs} -filter_complex "${delayFilters};${mixFilter}" -map "[sfx_out]" -t ${Math.ceil(totalDurationSec)} -c:a pcm_s16le "${outputWavPath.replace(/\\/g, '/')}"`;
-    await execAsync(cmd);
+    await runFfTool('ffmpeg', [
+      '-y', ...inputArgs, '-filter_complex', `${delayFilters};${mixFilter}`, '-map', '[sfx_out]',
+      '-t', String(Math.ceil(totalDurationSec)), '-c:a', 'pcm_s16le', outputWavPath,
+    ]);
     return fs.existsSync(outputWavPath) && fs.statSync(outputWavPath).size > 0;
   } catch (err) {
     console.warn('[SFX Track Build Warning, continuing without SFX]:', err);
@@ -3569,6 +3575,20 @@ async function executeRenderPipeline(
   };
 
   try {
+    if (process.platform !== 'win32') {
+      try {
+        const { stdout } = await runFfTool('ffmpeg', ['-hide_banner', '-filters']);
+        await runFfTool('ffprobe', ['-version']);
+        if (!/^.*?\ssubtitles\s/m.test(stdout)) {
+          throw new Error('FFmpeg subtitles filter is unavailable');
+        }
+      } catch (error) {
+        throw new Error('자막 렌더링에 필요한 FFmpeg(libass 포함)와 ffprobe를 설치하고 PATH에 추가해 주세요.', {
+          cause: error,
+        });
+      }
+    }
+
     // 1. Script preparation
     sendProgress('generating_script', 15, '대본 검증 및 정리 중...');
     let finalScript = (script || '').trim();
@@ -3620,9 +3640,9 @@ async function executeRenderPipeline(
     // Measure exact audio duration
     let actualDuration = durationSeconds || 30;
     try {
-      const { stdout } = await execAsync(
-        `ffprobe -v error -show_entries format=duration -of default=noprint_wrappers=1:nokey=1 "${audioFilePath}"`
-      );
+      const { stdout } = await runFfTool('ffprobe', [
+        '-v', 'error', '-show_entries', 'format=duration', '-of', 'default=noprint_wrappers=1:nokey=1', audioFilePath,
+      ]);
       const parsed = parseFloat(stdout.trim());
       if (!isNaN(parsed) && parsed > 0) {
         actualDuration = parsed;
@@ -3887,14 +3907,10 @@ async function executeRenderPipeline(
     const sceneDurNum = parseFloat(sceneDuration);
     const sceneFrames = Math.max(25, Math.round(sceneDurNum * fps));
 
-    const inputArgs = sceneMediaList.map((m) => {
-      const safePath = m.path.replace(/\\/g, '/');
-      if (m.type === 'video') {
-        return `-stream_loop -1 -t ${sceneDuration} -i "${safePath}"`;
-      } else {
-        return `-loop 1 -t ${sceneDuration} -i "${safePath}"`;
-      }
-    }).join(' ');
+    const inputArgs = sceneMediaList.flatMap(({ type, path: mediaPath }) => [
+      ...(type === 'video' ? ['-stream_loop', '-1'] : ['-loop', '1']),
+      '-t', sceneDuration, '-i', mediaPath,
+    ]);
 
     const transitionType = params.transitionType || settings.transitionType || 'fade';
     let transFilter = '';
@@ -3972,18 +3988,18 @@ async function executeRenderPipeline(
     // Audio Inputs & Sidechain Compression Ducking + SFX & Fadeout:
     const voiceInputIdx = sceneMediaList.length;
     let nextAudioInputIdx = voiceInputIdx + 1;
-    let audioInputs = `-i "${safeTempAudioPath.replace(/\\/g, '/')}"`;
+    const audioInputs = ['-i', safeTempAudioPath];
 
     let bgmInputIdx = -1;
     if (hasBgm) {
       bgmInputIdx = nextAudioInputIdx++;
-      audioInputs += ` -stream_loop -1 -i "${resolvedBgmPath.replace(/\\/g, '/')}"`;
+      audioInputs.push('-stream_loop', '-1', '-i', resolvedBgmPath);
     }
 
     let sfxInputIdx = -1;
     if (hasSfx) {
       sfxInputIdx = nextAudioInputIdx++;
-      audioInputs += ` -i "${tempSfxPath.replace(/\\/g, '/')}"`;
+      audioInputs.push('-i', tempSfxPath);
     }
 
     const fadeOutStart = Math.max(0, actualDuration - 1.5).toFixed(2);
@@ -4011,16 +4027,18 @@ async function executeRenderPipeline(
       );
     }
 
-    const filterComplex = filterChains.join(';');
-    const audioMap = (hasBgm || hasSfx) ? '-map "[aout]"' : `-map ${voiceInputIdx}:a`;
-
+    const audioMap = (hasBgm || hasSfx) ? '[aout]' : `${voiceInputIdx}:a`;
     const { encoder, extraArgs } = await getAvailableH264Encoder();
-    const encoderFlags = `${encoder ? `-c:v ${encoder}` : '-c:v libx264'} ${extraArgs || ''}`.trim();
-
-    const ffmpegCmd = `ffmpeg -y ${inputArgs} ${audioInputs} -filter_complex "${filterComplex}" -map "[v]" ${audioMap} ${encoderFlags} -pix_fmt yuv420p -c:a aac -b:a 192k -shortest "${safeTempVideoPath.replace(/\\/g, '/')}"`;
+    const outputArgs = [
+      '-c:v', encoder, ...extraArgs.split(' ').filter(Boolean),
+      '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '192k', '-shortest', safeTempVideoPath,
+    ];
 
     try {
-      await execAsync(ffmpegCmd, { cwd: scenesTempDir });
+      await runFfTool('ffmpeg', [
+        '-y', ...inputArgs, ...audioInputs, '-filter_complex', filterChains.join(';'),
+        '-map', '[v]', '-map', audioMap, ...outputArgs,
+      ], scenesTempDir);
       if (fs.existsSync(safeTempVideoPath) && fs.statSync(safeTempVideoPath).size > 0) {
         fs.copyFileSync(safeTempVideoPath, videoFilePath);
       } else {
@@ -4028,19 +4046,21 @@ async function executeRenderPipeline(
       }
     } catch (ffErr: any) {
       console.warn('[FFmpeg Multi-scene fallback to direct visual render]:', ffErr?.message || ffErr);
+      const firstMedia = sceneMediaList[0];
+      const fallbackInputs = [
+        '-y', ...(firstMedia.type === 'video' ? ['-stream_loop', '-1'] : ['-loop', '1']),
+        '-t', String(actualDuration), '-i', firstMedia.path, '-i', safeTempAudioPath,
+      ];
+      const fallbackFilter = 'scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,setsar=1';
       try {
-        const firstMedia = sceneMediaList[0];
-        const loopFlag = firstMedia?.type === 'video' ? '-stream_loop -1' : '-loop 1';
-        const fallbackPath = (firstMedia?.path || '').replace(/\\/g, '/');
-        const fallbackCmd = `ffmpeg -y ${loopFlag} -t ${actualDuration} -i "${fallbackPath}" -i "${safeTempAudioPath.replace(/\\/g, '/')}" -vf "scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,setsar=1,subtitles=${relativeAssName},format=yuv420p" ${encoderFlags} -pix_fmt yuv420p -c:a aac -b:a 192k -shortest "${safeTempVideoPath.replace(/\\/g, '/')}"`;
-        await execAsync(fallbackCmd, { cwd: scenesTempDir });
+        await runFfTool('ffmpeg', [
+          ...fallbackInputs, '-vf', `${fallbackFilter},subtitles=${relativeAssName},format=yuv420p`, ...outputArgs,
+        ], scenesTempDir);
       } catch (subErr) {
         console.warn('[FFmpeg fallback without subtitles]:', subErr);
-        const firstMedia = sceneMediaList[0];
-        const loopFlag = firstMedia?.type === 'video' ? '-stream_loop -1' : '-loop 1';
-        const fallbackPath = (firstMedia?.path || '').replace(/\\/g, '/');
-        const noSubCmd = `ffmpeg -y ${loopFlag} -t ${actualDuration} -i "${fallbackPath}" -i "${safeTempAudioPath.replace(/\\/g, '/')}" -vf "scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,setsar=1,format=yuv420p" ${encoderFlags} -pix_fmt yuv420p -c:a aac -b:a 192k -shortest "${safeTempVideoPath.replace(/\\/g, '/')}"`;
-        await execAsync(noSubCmd, { cwd: scenesTempDir });
+        await runFfTool('ffmpeg', [
+          ...fallbackInputs, '-vf', `${fallbackFilter},format=yuv420p`, ...outputArgs,
+        ], scenesTempDir);
       }
 
       if (fs.existsSync(safeTempVideoPath) && fs.statSync(safeTempVideoPath).size > 0) {
@@ -4061,9 +4081,9 @@ async function executeRenderPipeline(
     // Extract high-resolution title-aligned thumbnail from 0.5s of the rendered video
     const thumbnailFilePath = path.join(outputDir, `${id}_thumbnail.jpg`);
     try {
-      await execAsync(
-        `ffmpeg -y -ss 00:00:00.500 -i "${videoFilePath.replace(/\\/g, '/')}" -vframes 1 -q:v 2 "${thumbnailFilePath.replace(/\\/g, '/')}"`
-      );
+      await runFfTool('ffmpeg', [
+        '-y', '-ss', '00:00:00.500', '-i', videoFilePath, '-vframes', '1', '-q:v', '2', thumbnailFilePath,
+      ]);
     } catch (thumbErr) {
       console.warn('[Thumbnail Extraction Warning]:', thumbErr);
     }
